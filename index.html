@@ -11,8 +11,9 @@
   #wcSection h2{margin-top:0}
   #wcSection h3{margin:20px 0 4px;font-size:15px}
   #wcSection label{display:block;font-size:13px;margin:10px 0 3px;color:#555}
-  #wcSection input[type=text],#wcSection input[type=number],#wcSection input[type=file]{width:100%;padding:8px;border:1px solid #bbb;border-radius:6px;font-size:15px;box-sizing:border-box}
+  #wcSection select,#wcSection input[type=text],#wcSection input[type=number],#wcSection input[type=file]{width:100%;padding:8px;border:1px solid #bbb;border-radius:6px;font-size:15px;box-sizing:border-box}
   #wcSection .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  #wcSection #wcRandHint{font-size:12px;color:#555;margin-top:6px}
   #wcSection .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
   #wcSection .chk{display:flex;align-items:center;gap:8px;margin:10px 0 0;color:#222}
   #wcSection button{margin-top:16px;padding:10px 18px;font-size:15px;border:0;border-radius:6px;background:#1a56db;color:#fff;cursor:pointer}
@@ -43,9 +44,33 @@
       <input type="text" id="wcParam" value="sn">
     </div>
     <div>
-      <label>Starting serial (number at the end increments)</label>
-      <input type="text" id="wcStart" value="SP-000001">
+      <label>Serial type</label>
+      <select id="wcMode">
+        <option value="rand">Random alphanumeric (unpredictable)</option>
+        <option value="seq">Sequential (SP-000001, SP-000002...)</option>
+      </select>
     </div>
+  </div>
+  <div id="wcRandBox">
+    <div class="row3">
+      <div>
+        <label>Prefix</label>
+        <input type="text" id="wcPrefix" value="SP-">
+      </div>
+      <div>
+        <label>Random characters</label>
+        <input type="number" id="wcLen" min="6" max="16" value="8">
+      </div>
+      <div>
+        <label>Group in blocks of 4</label>
+        <select id="wcGroup"><option value="1">Yes (K7M2-9QXA)</option><option value="0">No (K7M29QXA)</option></select>
+      </div>
+    </div>
+    <div id="wcRandHint"></div>
+  </div>
+  <div id="wcSeqBox" hidden>
+    <label>Starting serial (number at the end increments)</label>
+    <input type="text" id="wcStart" value="SP-000001">
   </div>
   <div class="row">
     <div>
@@ -146,6 +171,36 @@
     if (!m) throw new Error("Starting serial must end with a number, e.g. SP-000001");
     return { prefix: m[1], num: parseInt(m[2], 10), width: m[2].length };
   }
+  // Random serials: no look-alike characters (0/O, 1/I/L), 31 symbols
+  const ALPHA = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+  function randCode(len) {
+    let c = "";
+    while (c.length < len) {
+      const b = new Uint8Array(len * 2);
+      crypto.getRandomValues(b);
+      for (const v of b) if (v < 248 && c.length < len) c += ALPHA[v % 31]; // 248 = 31*8, avoids bias
+    }
+    return c;
+  }
+  function randSerial() {
+    const len = Math.min(16, Math.max(6, parseInt($("wcLen").value, 10) || 8));
+    let c = randCode(len);
+    if ($("wcGroup").value === "1") c = c.match(/.{1,4}/g).join("-");
+    return $("wcPrefix").value.trim() + c;
+  }
+  function makeSerials(count) {
+    if ($("wcMode").value === "seq") {
+      const start = parseStart($("wcStart").value);
+      const out = [];
+      for (let i = 0; i < count; i++) out.push(start.prefix + String(start.num + i).padStart(start.width, "0"));
+      return out;
+    }
+    const len = Math.min(16, Math.max(6, parseInt($("wcLen").value, 10) || 8));
+    if (count > Math.pow(31, len) / 1000) throw new Error("Too many cards for this code length, use more random characters");
+    const set = new Set();
+    while (set.size < count) set.add(randSerial());
+    return Array.from(set);
+  }
   function buildUrl(base, param, serial) {
     return base + (base.includes("?") ? "&" : "?") + encodeURIComponent(param) + "=" + encodeURIComponent(serial);
   }
@@ -228,11 +283,18 @@
   }
   function doRefresh() {
     const info = $("wcInfo");
+    const isRand = $("wcMode").value === "rand";
+    $("wcRandBox").hidden = !isRand; $("wcSeqBox").hidden = isRand;
+    if (isRand) {
+      const len = Math.min(16, Math.max(6, parseInt($("wcLen").value, 10) || 8));
+      const cnt = parseInt($("wcCount").value, 10) || 1;
+      $("wcRandHint").textContent = `${len} random characters = ${Math.pow(31, len).toExponential(2)} possible codes. Chance that one random guess hits a valid card: about 1 in ${Math.round(Math.pow(31, len) / cnt).toExponential(1)}.`;
+    }
     if (!card) { info.textContent = "Upload your card SVG to see a preview."; return; }
     try {
       const o = opts();
       let sample = "SP-000001";
-      try { const s = parseStart($("wcStart").value); sample = s.prefix + String(s.num).padStart(s.width, "0"); } catch (e) {}
+      try { sample = makeSerials(1)[0]; } catch (e) {}
       const it = { serial: sample, qr: qrPath(buildUrl($("wcBase").value.trim(), $("wcParam").value.trim() || "sn", sample)) };
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${card.w} ${card.h}" width="${card.w}" height="${card.h}">${cardArt()}${overlay(it, o)}</svg>`;
       if (prevUrl) URL.revokeObjectURL(prevUrl);
@@ -262,8 +324,8 @@
     };
     rd.readAsText(file);
   });
-  document.querySelectorAll("#wcSection input").forEach(el => {
-    if (el.id !== "wcFile") el.addEventListener("input", refresh);
+  document.querySelectorAll("#wcSection input, #wcSection select").forEach(el => {
+    if (el.id !== "wcFile") { el.addEventListener("input", refresh); el.addEventListener("change", refresh); }
   });
 
   function download(name, blob) {
@@ -283,7 +345,6 @@
       const base = $("wcBase").value.trim();
       if (!base) throw new Error("Enter the web app link");
       const param = $("wcParam").value.trim() || "sn";
-      const start = parseStart($("wcStart").value);
       const count = parseInt($("wcCount").value, 10);
       const per = Math.max(1, parseInt($("wcPer").value, 10) || 1);
       if (!(count > 0)) throw new Error("Enter how many cards you need");
@@ -292,19 +353,18 @@
       status.textContent = "Generating...";
       await new Promise(r => setTimeout(r, 30));
 
-      const items = [];
-      for (let i = 0; i < count; i++) {
-        const serial = start.prefix + String(start.num + i).padStart(start.width, "0");
+      const serials = makeSerials(count);
+      const items = serials.map(serial => {
         const url = buildUrl(base, param, serial);
-        items.push({ serial, url, qr: qrPath(url) });
-      }
+        return { serial, url, qr: qrPath(url) };
+      });
 
       const zip = new JSZip();
       const sheets = Math.ceil(count / per);
       for (let s = 0; s < sheets; s++) {
         const chunk = items.slice(s * per, (s + 1) * per);
         const svg = buildSheet(chunk, o);
-        const name = `cards_${String(s + 1).padStart(2, "0")}_${chunk[0].serial}_to_${chunk[chunk.length - 1].serial}.svg`;
+        const name = `cards_${String(s + 1).padStart(2, "0")}_${s * per + 1}-${s * per + chunk.length}.svg`;
         zip.file(name, svg);
         download(name, new Blob([svg], { type: "image/svg+xml" }));
       }

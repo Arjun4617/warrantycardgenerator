@@ -99,7 +99,7 @@
 
   <details>
     <summary>Positions on the card (already set for your SPIDER card)</summary>
-    <p style="font-size:13px;color:#555">All values are in the card's own units (your card is 1050 x 600).</p>
+    <p style="font-size:13px;color:#555">All values are for a card 1050 wide x 600 high. Other SVG sizes are scaled automatically.</p>
     <div class="row3">
       <div><label>QR box X</label><input type="number" id="wcQx" value="732"></div>
       <div><label>QR box Y</label><input type="number" id="wcQy" value="199"></div>
@@ -146,6 +146,7 @@
 
   /* ---------- card loading ---------- */
   function loadCard(text) {
+    if (text.includes('<g id="card">')) throw new Error("This is an already generated sheet. Upload your original single warranty card SVG.");
     const tagMatch = text.match(/<svg[^>]*>/);
     if (!tagMatch) throw new Error("This file is not a valid SVG");
     const tag = tagMatch[0];
@@ -242,11 +243,14 @@
     return s;
   }
 
+  // Position settings are written for a 1050-wide card; convert them to this SVG's own units
   function opts() {
+    const k = card.w / 1050;
+    const u = id => num(id) * k;
     return {
-      qx: num("wcQx"), qy: num("wcQy"), qs: num("wcQs"),
-      field: $("wcField").checked, fx: num("wcFx"), fy: num("wcFy"), fs: num("wcFs"),
-      below: $("wcBelow").checked, bs: num("wcBs"),
+      qx: u("wcQx"), qy: u("wcQy"), qs: u("wcQs"),
+      field: $("wcField").checked, fx: u("wcFx"), fy: u("wcFy"), fs: u("wcFs"),
+      below: $("wcBelow").checked, bs: u("wcBs"),
       cardMm: num("wcCardMm"), orient: $("wcOrient").value,
       gap: Math.max(0, num("wcGap") || 0), cut: $("wcCut").checked, marks: $("wcMarks").checked
     };
@@ -435,7 +439,7 @@
     const rd = new FileReader();
     rd.onload = () => {
       try { card = loadCard(String(rd.result)); $("wcStatus").textContent = `Card loaded: ${card.w} x ${card.h}`; refresh(); }
-      catch (e) { card = null; $("wcStatus").textContent = "Error: " + e.message; }
+      catch (e) { card = null; $("wcPrev").hidden = true; refresh(); $("wcStatus").textContent = "Error: " + e.message; }
     };
     rd.readAsText(file);
   });

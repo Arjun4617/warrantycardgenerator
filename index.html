@@ -118,6 +118,12 @@
     <label class="chk"><input type="checkbox" id="wcStrip" checked> Remove the sample QR image from the card</label>
   </details>
 
+  <label>Download as</label>
+  <select id="wcFormat">
+    <option value="pdf">PDF for the printing shop (one file, A3 pages)</option>
+    <option value="svg">SVG (one file per A3 sheet)</option>
+  </select>
+
   <div id="wcPrevBox"><img id="wcPrev" alt="" hidden></div>
   <div id="wcInfo"></div>
 
@@ -128,6 +134,7 @@
 
 <!-- Libraries (pinned) -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.2/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 
 <script>
@@ -300,6 +307,94 @@
       `<defs><g id="card">${cardArt()}</g></defs><rect width="${W}" height="${H}" fill="#fff"/>${body}</svg>`;
   }
 
+  /* ---------- PDF ---------- */
+  // The card artwork becomes a 600 dpi image; QR, serials and marks stay sharp vectors
+  function cardImage(o) {
+    return new Promise((resolve, reject) => {
+      const W = Math.round(o.cardMm / 25.4 * 600), H = Math.round(W * card.h / card.w);
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${card.w} ${card.h}" width="${W}" height="${H}">${cardArt()}</svg>`;
+      const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const c = document.createElement("canvas");
+          c.width = W; c.height = H;
+          const g = c.getContext("2d");
+          g.fillStyle = "#fff"; g.fillRect(0, 0, W, H);
+          g.drawImage(img, 0, 0, W, H);
+          resolve(c.toDataURL("image/png"));
+        } catch (e) { reject(e); }
+        finally { URL.revokeObjectURL(url); }
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("The browser could not draw this card SVG")); };
+      img.src = url;
+    });
+  }
+
+  async function buildPdf(items, o) {
+    const L = layout(o), sc = o.cardMm / card.w;
+    const left = (L.W - L.cols * o.cardMm - (L.cols - 1) * o.gap) / 2;
+    const top = (L.H - L.rows * L.cardH - (L.rows - 1) * o.gap) / 2;
+    const art = await cardImage(o);
+    const orientation = L.W > L.H ? "landscape" : "portrait";
+    const doc = new window.jspdf.jsPDF({ unit: "mm", format: "a3", orientation, compress: true });
+
+    items.forEach((it, i) => {
+      const n = i % L.per;
+      if (i && !n) doc.addPage("a3", orientation);
+      const x = left + (n % L.cols) * (o.cardMm + o.gap);
+      const y = top + Math.floor(n / L.cols) * (L.cardH + o.gap);
+      doc.addImage(art, "PNG", x, y, o.cardMm, L.cardH, "card", "FAST");
+
+      // QR
+      doc.setFillColor(255, 255, 255);
+      doc.rect(x + o.qx * sc, y + o.qy * sc, o.qs * sc, o.qs * sc, "F");
+      const m = o.qs * sc / (it.qr.n + 2);
+      const qx = x + o.qx * sc + m, qy = y + o.qy * sc + m;
+      doc.setFillColor(0, 0, 0);
+      for (const r of it.qr.d.matchAll(/M(\d+) (\d+)h(\d+)/g))
+        doc.rect(qx + r[1] * m, qy + r[2] * m, r[3] * m, m, null);
+      doc.fill();
+
+      // serial text
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(0, 0, 0);
+      const txt = (tx, ty, size, align) => {
+        doc.setFontSize(size * sc * 72 / 25.4);
+        doc.text(it.serial, x + tx * sc, y + ty * sc, { align });
+      };
+      if (o.field) txt(o.fx, o.fy, o.fs, "left");
+      if (o.below) txt(o.qx + o.qs / 2, o.qy + o.qs + o.bs * 1.4, o.bs, "center");
+
+      if (o.cut) {
+        doc.setDrawColor(136, 136, 136); doc.setLineWidth(0.15);
+        doc.rect(x, y, o.cardMm, L.cardH, "S");
+      }
+      // cutting marks, once per page
+      if (o.marks && !n) {
+        doc.setDrawColor(0, 0, 0); doc.setLineWidth(0.2);
+        const right = left + L.cols * o.cardMm + (L.cols - 1) * o.gap;
+        const bottom = top + L.rows * L.cardH + (L.rows - 1) * o.gap;
+        const off = 1.5, lenX = Math.min(6, left - off), lenY = Math.min(6, top - off);
+        for (let c = 0; c < L.cols; c++) {
+          const cx = left + c * (o.cardMm + o.gap);
+          for (const e of [cx, cx + o.cardMm]) {
+            doc.line(e, top - off, e, top - off - lenY);
+            doc.line(e, bottom + off, e, bottom + off + lenY);
+          }
+        }
+        for (let r = 0; r < L.rows; r++) {
+          const ry = top + r * (L.cardH + o.gap);
+          for (const e of [ry, ry + L.cardH]) {
+            doc.line(left - off, e, left - off - lenX, e);
+            doc.line(right + off, e, right + off + lenX, e);
+          }
+        }
+      }
+    });
+    return doc.output("blob");
+  }
+
   /* ---------- preview + info ---------- */
   let prevUrl = null, timer = null;
   function refresh() {
@@ -329,7 +424,7 @@
       const count = parseInt($("wcCount").value, 10) || 0;
       const L = layout(o);
       info.className = "";
-      info.textContent = `Card size ${f(o.cardMm)} x ${f(L.cardH)} mm. A3 ${L.W < L.H ? "portrait" : "landscape"}: ${L.cols} x ${L.rows} = ${L.per} cards per sheet. Sheets (SVG files): ${Math.ceil(count / L.per)}.`;
+      info.textContent = `Card size ${f(o.cardMm)} x ${f(L.cardH)} mm. A3 ${L.W < L.H ? "portrait" : "landscape"}: ${L.cols} x ${L.rows} = ${L.per} cards per sheet. Sheets: ${Math.ceil(count / L.per)}.`;
     } catch (e) { info.textContent = "Preview error: " + e.message; info.className = "warn"; }
   }
 
@@ -379,20 +474,27 @@
         return { serial, url, qr: qrPath(url) };
       });
 
-      const zip = new JSZip();
-      const sheets = Math.ceil(count / per);
-      for (let s = 0; s < sheets; s++) {
-        const chunk = items.slice(s * per, (s + 1) * per);
-        const svg = buildSheet(chunk, o);
-        const name = `cards_${String(s + 1).padStart(2, "0")}_${s * per + 1}-${s * per + chunk.length}.svg`;
-        zip.file(name, svg);
-        download(name, new Blob([svg], { type: "image/svg+xml" }));
-      }
       const csv = "serial,url\n" + items.map(i => `${i.serial},${i.url}`).join("\n");
-      zip.file("serials.csv", csv);
-      download("serials.csv", new Blob([csv], { type: "text/csv" }));
-      const zl = download("all_cards.zip", await zip.generateAsync({ type: "blob" }));
-      zl.style.fontWeight = "bold";
+      const csvBlob = new Blob([csv], { type: "text/csv" });
+      const sheets = Math.ceil(count / per);
+
+      if ($("wcFormat").value === "pdf") {
+        const pdf = await buildPdf(items, o);
+        download("warranty_cards_A3.pdf", pdf).style.fontWeight = "bold";
+        download("serials.csv", csvBlob);
+      } else {
+        const zip = new JSZip();
+        for (let s = 0; s < sheets; s++) {
+          const chunk = items.slice(s * per, (s + 1) * per);
+          const svg = buildSheet(chunk, o);
+          const name = `cards_${String(s + 1).padStart(2, "0")}_${s * per + 1}-${s * per + chunk.length}.svg`;
+          zip.file(name, svg);
+          download(name, new Blob([svg], { type: "image/svg+xml" }));
+        }
+        zip.file("serials.csv", csv);
+        download("serials.csv", csvBlob);
+        download("all_cards.zip", await zip.generateAsync({ type: "blob" })).style.fontWeight = "bold";
+      }
 
       status.textContent = `Done: ${count} cards on ${sheets} A3 sheet(s).`;
     } catch (e) {

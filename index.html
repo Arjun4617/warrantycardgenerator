@@ -72,26 +72,22 @@
     <label>Starting serial (number at the end increments)</label>
     <input type="text" id="wcStart" value="SP-000001">
   </div>
-  <div class="row">
-    <div>
-      <label>Number of cards needed</label>
-      <input type="number" id="wcCount" min="1" value="1000">
-    </div>
-    <div>
-      <label>Cards per SVG file</label>
-      <input type="number" id="wcPer" min="1" value="100">
-    </div>
-  </div>
+  <label>Number of cards needed</label>
+  <input type="number" id="wcCount" min="1" value="1000">
 
-  <h3>3. Print layout</h3>
+  <h3>3. Print layout (A3 sheets)</h3>
   <div class="row3">
     <div>
       <label>Card width (mm)</label>
       <input type="number" id="wcCardMm" min="20" step="0.1" value="88.9">
     </div>
     <div>
-      <label>Columns per sheet</label>
-      <input type="number" id="wcCols" min="1" value="4">
+      <label>A3 orientation</label>
+      <select id="wcOrient">
+        <option value="auto">Auto (most cards)</option>
+        <option value="p">Portrait (297 x 420)</option>
+        <option value="l">Landscape (420 x 297)</option>
+      </select>
     </div>
     <div>
       <label>Gap between cards (mm)</label>
@@ -243,36 +239,45 @@
       qx: num("wcQx"), qy: num("wcQy"), qs: num("wcQs"),
       field: $("wcField").checked, fx: num("wcFx"), fy: num("wcFy"), fs: num("wcFs"),
       below: $("wcBelow").checked, bs: num("wcBs"),
-      cardMm: num("wcCardMm"), cols: Math.max(1, parseInt($("wcCols").value, 10) || 1),
-      gap: num("wcGap") || 0, cut: $("wcCut").checked
+      cardMm: num("wcCardMm"), orient: $("wcOrient").value,
+      gap: Math.max(0, num("wcGap") || 0), cut: $("wcCut").checked
     };
   }
 
-  /* ---------- sheet ---------- */
-  function sheetSize(nCards, o) {
+  /* ---------- A3 sheet ---------- */
+  const MARGIN = 5; // minimum blank edge in mm
+
+  function layout(o) {
+    if (!(o.cardMm > 0)) throw new Error("Enter the card width");
     const cardH = card.h * (o.cardMm / card.w);
-    const cols = Math.min(o.cols, nCards), rows = Math.ceil(nCards / o.cols);
-    return {
-      cardH,
-      W: cols * o.cardMm + (cols + 1) * o.gap,
-      H: rows * cardH + (rows + 1) * o.gap
+    const fit = (W, H) => {
+      const cols = Math.max(0, Math.floor((W - 2 * MARGIN + o.gap) / (o.cardMm + o.gap)));
+      const rows = Math.max(0, Math.floor((H - 2 * MARGIN + o.gap) / (cardH + o.gap)));
+      return { W, H, cols, rows, per: cols * rows, cardH };
     };
+    const p = fit(297, 420), l = fit(420, 297);
+    const L = o.orient === "p" ? p : o.orient === "l" ? l : (l.per > p.per ? l : p);
+    if (!L.per) throw new Error("The card is too big for an A3 sheet");
+    return L;
   }
 
   function buildSheet(items, o) {
     const sc = o.cardMm / card.w;
-    const { cardH, W, H } = sheetSize(items.length, o);
+    const { W, H, cols, rows, cardH } = layout(o);
+    // centre the full grid, so every sheet cuts at the same positions
+    const left = (W - cols * o.cardMm - (cols - 1) * o.gap) / 2;
+    const top = (H - rows * cardH - (rows - 1) * o.gap) / 2;
     let body = "";
     items.forEach((it, i) => {
-      const col = i % o.cols, row = Math.floor(i / o.cols);
-      const x = o.gap + col * (o.cardMm + o.gap);
-      const y = o.gap + row * (cardH + o.gap);
+      const col = i % cols, row = Math.floor(i / cols);
+      const x = left + col * (o.cardMm + o.gap);
+      const y = top + row * (cardH + o.gap);
       body += `<g transform="translate(${f(x)} ${f(y)}) scale(${f(sc)})"><use href="#card" xlink:href="#card"/>${overlay(it, o)}</g>`;
       if (o.cut) body += `<rect x="${f(x)}" y="${f(y)}" width="${o.cardMm}" height="${f(cardH)}" fill="none" stroke="#888" stroke-width="0.15"/>`;
     });
     return `<?xml version="1.0" encoding="UTF-8"?>\n` +
-      `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${f(W)}mm" height="${f(H)}mm" viewBox="0 0 ${f(W)} ${f(H)}">` +
-      `<defs><g id="card">${cardArt()}</g></defs><rect width="${f(W)}" height="${f(H)}" fill="#fff"/>${body}</svg>`;
+      `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${W}mm" height="${H}mm" viewBox="0 0 ${W} ${H}">` +
+      `<defs><g id="card">${cardArt()}</g></defs><rect width="${W}" height="${H}" fill="#fff"/>${body}</svg>`;
   }
 
   /* ---------- preview + info ---------- */
@@ -302,14 +307,9 @@
       $("wcPrev").src = prevUrl; $("wcPrev").hidden = false;
 
       const count = parseInt($("wcCount").value, 10) || 0;
-      const per = Math.max(1, parseInt($("wcPer").value, 10) || 1);
-      const first = Math.min(per, Math.max(count, 1));
-      const sz = sheetSize(first, o);
-      const files = Math.ceil(count / per);
-      let msg = `Card size ${f(o.cardMm)} x ${f(sz.cardH)} mm. Each SVG file: ${f(sz.W)} x ${f(sz.H)} mm (${first} cards). Files: ${files}.`;
+      const L = layout(o);
       info.className = "";
-      if (sz.H > 5000 || sz.W > 5000) { msg += " Warning: the sheet is over 5 m, some design programs can't open that. Use more columns or fewer cards per file."; info.className = "warn"; }
-      info.textContent = msg;
+      info.textContent = `Card size ${f(o.cardMm)} x ${f(L.cardH)} mm. A3 ${L.W < L.H ? "portrait" : "landscape"}: ${L.cols} x ${L.rows} = ${L.per} cards per sheet. Sheets (SVG files): ${Math.ceil(count / L.per)}.`;
     } catch (e) { info.textContent = "Preview error: " + e.message; info.className = "warn"; }
   }
 
@@ -346,9 +346,9 @@
       if (!base) throw new Error("Enter the web app link");
       const param = $("wcParam").value.trim() || "sn";
       const count = parseInt($("wcCount").value, 10);
-      const per = Math.max(1, parseInt($("wcPer").value, 10) || 1);
       if (!(count > 0)) throw new Error("Enter how many cards you need");
       const o = opts();
+      const per = layout(o).per;
 
       status.textContent = "Generating...";
       await new Promise(r => setTimeout(r, 30));
@@ -374,7 +374,7 @@
       const zl = download("all_cards.zip", await zip.generateAsync({ type: "blob" }));
       zl.style.fontWeight = "bold";
 
-      status.textContent = `Done: ${count} cards in ${sheets} SVG file(s).`;
+      status.textContent = `Done: ${count} cards on ${sheets} A3 sheet(s).`;
     } catch (e) {
       status.textContent = "Error: " + e.message;
     }

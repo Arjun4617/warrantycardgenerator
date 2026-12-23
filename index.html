@@ -94,6 +94,7 @@
       <input type="number" id="wcGap" min="0" step="0.5" value="4">
     </div>
   </div>
+  <label class="chk"><input type="checkbox" id="wcMarks" checked> Add cutting marks in the sheet margins</label>
   <label class="chk"><input type="checkbox" id="wcCut"> Draw thin cut guide around each card</label>
 
   <details>
@@ -240,7 +241,7 @@
       field: $("wcField").checked, fx: num("wcFx"), fy: num("wcFy"), fs: num("wcFs"),
       below: $("wcBelow").checked, bs: num("wcBs"),
       cardMm: num("wcCardMm"), orient: $("wcOrient").value,
-      gap: Math.max(0, num("wcGap") || 0), cut: $("wcCut").checked
+      gap: Math.max(0, num("wcGap") || 0), cut: $("wcCut").checked, marks: $("wcMarks").checked
     };
   }
 
@@ -261,6 +262,24 @@
     return L;
   }
 
+  // Crop marks: short lines outside the card grid, in line with every card edge
+  function cropMarks(o, L, left, top) {
+    const right = left + L.cols * o.cardMm + (L.cols - 1) * o.gap;
+    const bottom = top + L.rows * L.cardH + (L.rows - 1) * o.gap;
+    const off = 1.5; // space between the cards and the mark
+    const lenX = Math.min(6, left - off), lenY = Math.min(6, top - off);
+    let d = "";
+    for (let c = 0; c < L.cols; c++) {
+      const x = left + c * (o.cardMm + o.gap);
+      for (const e of [x, x + o.cardMm]) d += `M${f(e)} ${f(top - off)}v${f(-lenY)}M${f(e)} ${f(bottom + off)}v${f(lenY)}`;
+    }
+    for (let r = 0; r < L.rows; r++) {
+      const y = top + r * (L.cardH + o.gap);
+      for (const e of [y, y + L.cardH]) d += `M${f(left - off)} ${f(e)}h${f(-lenX)}M${f(right + off)} ${f(e)}h${f(lenX)}`;
+    }
+    return `<path d="${d}" fill="none" stroke="#000" stroke-width="0.2"/>`;
+  }
+
   function buildSheet(items, o) {
     const sc = o.cardMm / card.w;
     const { W, H, cols, rows, cardH } = layout(o);
@@ -275,6 +294,7 @@
       body += `<g transform="translate(${f(x)} ${f(y)}) scale(${f(sc)})"><use href="#card" xlink:href="#card"/>${overlay(it, o)}</g>`;
       if (o.cut) body += `<rect x="${f(x)}" y="${f(y)}" width="${o.cardMm}" height="${f(cardH)}" fill="none" stroke="#888" stroke-width="0.15"/>`;
     });
+    if (o.marks) body += cropMarks(o, layout(o), left, top);
     return `<?xml version="1.0" encoding="UTF-8"?>\n` +
       `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${W}mm" height="${H}mm" viewBox="0 0 ${W} ${H}">` +
       `<defs><g id="card">${cardArt()}</g></defs><rect width="${W}" height="${H}" fill="#fff"/>${body}</svg>`;
